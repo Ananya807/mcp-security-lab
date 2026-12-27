@@ -1,0 +1,103 @@
+rules:
+  # 1. Follows a tool's input to see if it reaches a shell.
+  - id: mcp-command-injection
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Tool input reaches a shell, so a caller could run extra commands.
+      Pass a list of arguments without shell=True, and allow only known values.
+    metadata:
+      cwe: "CWE-78: OS Command Injection"
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  @$SERVER.tool(...)
+                  def $TOOL(..., $INPUT, ...):
+                      ...
+              - pattern: |
+                  @$SERVER.tool(...)
+                  def $TOOL(..., $INPUT: $TYPE, ...):
+                      ...
+              - pattern: |
+                  @$SERVER.tool(...)
+                  def $TOOL(..., $INPUT: $TYPE = $DEFAULT, ...):
+                      ...
+          - focus-metavariable: $INPUT
+    pattern-sinks:
+      - patterns:
+          - pattern: subprocess.$RUN($COMMAND, ..., shell=True, ...)
+          - focus-metavariable: $COMMAND
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+    pattern-sanitizers:
+      - pattern: shlex.quote(...)
+
+  # 2. Follows a tool's input to see if it picks the address being fetched.
+  - id: mcp-ssrf
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Tool input chooses the address this server connects to, so a caller could
+      reach internal services. Allow only approved hosts.
+    metadata:
+      cwe: "CWE-918: Server-Side Request Forgery"
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  @$SERVER.tool(...)
+                  def $TOOL(..., $INPUT, ...):
+                      ...
+              - pattern: |
+                  @$SERVER.tool(...)
+                  def $TOOL(..., $INPUT: $TYPE, ...):
+                      ...
+              - pattern: |
+                  @$SERVER.tool(...)
+                  def $TOOL(..., $INPUT: $TYPE = $DEFAULT, ...):
+                      ...
+          - focus-metavariable: $INPUT
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: requests.$METHOD($URL, ...)
+              - pattern: httpx.$METHOD($URL, ...)
+          - focus-metavariable: $URL
+    pattern-sanitizers:
+      # Our own convention: a function that returns the URL only if it's approved.
+      - pattern: require_allowed_url(...)
+
+  # 3. Looks for a missing check. This one is a hint for a human, not proof.
+  - id: mcp-missing-owner-check
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This tool looks up a record by an ID from the caller, and no owner check
+      was found. Confirm by hand that the user is allowed to see the record.
+    metadata:
+      cwe: "CWE-639: Authorization Bypass Through User-Controlled Key"
+    patterns:
+      - pattern-either:
+          - pattern: |
+              @$SERVER.tool(...)
+              def $TOOL(..., $ID: $TYPE, ...):
+                  ...
+                  $RECORD = $STORE.get($ID, ...)
+                  ...
+          - pattern: |
+              @$SERVER.tool(...)
+              def $TOOL(..., $ID: $TYPE, ...):
+                  ...
+                  $RECORD = $STORE[$ID]
+                  ...
+      - pattern-not: |
+          @$SERVER.tool(...)
+          def $TOOL(...):
+              ...
+              if <... $ANY["owner"] ...>:
+                  ...
+              ...
